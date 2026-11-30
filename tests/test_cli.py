@@ -46,6 +46,12 @@ def test_only_a_terminal_run_may_ask_for_the_otp(monkeypatch, settings, ui, term
     assert asked == [terminal]
 
 
+@pytest.mark.parametrize("minutes,fields", [(20, "*/20 * * * *"), (60, "0 * * * *"), (120, "0 */2 * * *"),
+                                            (1440, "0 0 * * *")])
+def test_cron_schedule(minutes, fields):
+    assert cli.cron_schedule(minutes) == fields
+
+
 def test_default_action_is_the_cron_run():
     assert cli.parse_args([]).action == "run"
     assert cli.parse_args(["--ingest-file", "x.csv", "--dry-run"]).action == "ingest_file"

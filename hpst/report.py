@@ -29,11 +29,14 @@ COLUMNS: dict[str, tuple[str, int, tuple[str, ...]]] = {
     "account_id": ("str", 64, ("accountid", "advertiseraccountid", "entityid", "advertiserid")),
     "campaign_id": ("id", 0, ("campaignid",)),
     "campaign_name": ("str", 500, ("campaignname", "campaign")),
+    "campaign_budget_amount": ("dec", 0, ("campaignbudgetamount",)),
+    "campaign_delivery_status": ("str", 100, ("campaigndeliverystatus",)),
     "campaign_country": ("str", 100, ("campaigncountry", "country", "countrycode")),
     "advertised_product_id": ("str", 100, ("advertisedproductid", "advertisedasin")),
     "advertised_product_marketplace": ("str", 100, ("advertisedproductmarketplace",)),
     "placement_classification": ("str", 255, ("placementclassification", "placement", "placementtype")),
     "target_id": ("str", 64, ("targetid", "targetingid", "keywordid")),
+    "target_type": ("str", 100, ("targettype",)),
     "target_bid": ("dec", 0, ("targetbid",)),
     "target_status": ("str", 100, ("targetstatus",)),
     "targeting": ("text", 65535, ("targeting", "targetingexpression", "targetvalue", "target")),
@@ -42,6 +45,7 @@ COLUMNS: dict[str, tuple[str, int, tuple[str, ...]]] = {
     "targeting_match_type": ("str", 100, ("targetingmatchtype", "targetmatchtype", "matchtype")),
     "ad_group_id": ("id", 0, ("adgroupid",)),
     "ad_group_name": ("str", 500, ("adgroupname", "adgroup")),
+    "portfolio_id": ("signed", 0, ("portfolioid",)),  # -1 as Amazon writes it for some campaigns
     "portfolio_name": ("str", 500, ("portfolioname", "portfolio")),
     "search_term": ("text", 65535, ("searchterm", "customersearchterm", "matchedsearchterm")),
     "impressions": ("int", 0, ("impressions",)),
@@ -239,13 +243,16 @@ def convert(value: Any, column: str) -> Any:
         if text is not None and (len(text) > size or kind == "text" and len(text.encode()) > size):
             raise RowError(f"{column}: longer than the column allows")
         return text
-    if kind == "id":
+    if kind in ("id", "signed"):
+        if kind == "signed" and (value is None or str(value).strip().lower() in _BLANK):
+            return None
         if isinstance(value, float):
             if not value.is_integer() or abs(value) >= 2**53:
                 raise RowError(f"{column}: the spreadsheet rounded this ID; export CSV instead")
             value = int(value)
         text = _text(value)
-        if text is None or not text.isdigit() or not 0 < int(text) <= _MAX_INT:
+        pattern = r"-?\d+" if kind == "signed" else r"0*[1-9]\d*"
+        if text is None or not re.fullmatch(pattern, text) or abs(int(text)) > _MAX_INT:
             raise RowError(f"{column}: not an ID: {text!r}")
         return int(text)
     number = _decimal(value, column)
@@ -339,12 +346,11 @@ class Report:
             raise ReportError(f"{self.path.name} has no header row.")
         mapped, unmapped = map_headers(headers, self.settings.column_map)
         check_headers(headers, mapped)
-        self._headers, self._mapped, self._unmapped = headers, mapped, unmapped
+        self._headers, self._mapped = headers, mapped
         present = [c for c in COLUMNS if c in mapped.values()]
         parsed = Parsed(path=self.path, sha256=sha256_of(self.path), headers=headers,
                         mapping={headers[i]: c for i, c in sorted(mapped.items())},
-                        unmapped=[headers[i] for i in unmapped],
-                        present=present + (["extra_json"] if unmapped else []))
+                        unmapped=[headers[i] for i in unmapped], present=present)
         seen: dict[str, bytes] = {}
         for row, problem in self._scan(parsed):
             if row is None:
@@ -395,9 +401,6 @@ class Report:
                 for column in COLUMNS:
                     if column in source:
                         values[column] = convert(source[column], column)
-                if self._unmapped:  # columns without a home are kept, not dropped
-                    extra = {self._headers[i]: _text(cells[i]) for i in self._unmapped}
-                    values["extra_json"] = json.dumps(extra, ensure_ascii=False, sort_keys=True)
             except RowError as exc:
                 yield None, f"line {line}: {exc}"
                 continue

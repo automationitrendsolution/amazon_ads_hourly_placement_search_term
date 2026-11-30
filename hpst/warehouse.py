@@ -12,7 +12,6 @@ never touched.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -35,6 +34,8 @@ LOCK_ERRORS = (1205, 1213)  # parallel batches can collide on index gaps: just t
 LOCK_ATTEMPTS = 12
 _SQL_TYPES = {
     "account_id": "VARCHAR(64) NULL", "campaign_id": "BIGINT NOT NULL", "campaign_name": "VARCHAR(500) NULL",
+    "campaign_budget_amount": "DECIMAL(18,4) NULL", "campaign_delivery_status": "VARCHAR(100) NULL",
+    "target_type": "VARCHAR(100) NULL", "portfolio_id": "BIGINT NULL",
     "campaign_country": "VARCHAR(100) NULL", "advertised_product_id": "VARCHAR(100) NULL",
     "advertised_product_marketplace": "VARCHAR(100) NULL", "placement_classification": "VARCHAR(255) NULL",
     "target_id": "VARCHAR(64) NULL", "target_bid": "DECIMAL(18,4) NULL", "target_status": "VARCHAR(100) NULL",
@@ -46,8 +47,7 @@ _SQL_TYPES = {
     "sales_multi_touch": "DECIMAL(18,4) NULL", "units_sold": "BIGINT NULL",
     "units_sold_multi_touch": "DECIMAL(18,4) NULL",
 }
-EXPECTED_COLUMNS = ("id", "date", "hour", *COLUMNS, "extra_json", "report_id", "report_created_at", "loaded_at",
-                    "row_key")
+EXPECTED_COLUMNS = ("id", "date", "hour", *COLUMNS, "report_id", "report_created_at", "loaded_at", "row_key")
 
 
 def ddl(table: str = TABLE) -> str:
@@ -56,8 +56,7 @@ def ddl(table: str = TABLE) -> str:
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `date` DATE NOT NULL COMMENT 'report date, as Amazon writes it (marketplace time)',
   `hour` TINYINT UNSIGNED NOT NULL COMMENT '0-23, as Amazon writes it (marketplace time)',
-{columns}  `extra_json` JSON NULL COMMENT 'report columns that have no column here',
-  `report_id` VARCHAR(36) NULL COMMENT 'Amazon saved report the row came from',
+{columns}  `report_id` VARCHAR(36) NULL COMMENT 'Amazon saved report the row came from',
   `report_created_at` DATETIME NULL COMMENT 'when Amazon created the report that last supplied the row',
   `loaded_at` DATETIME NOT NULL COMMENT 'UTC time the row was last inserted or changed',
   `row_key` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'SHA-256 of date, hour and dimensions',
@@ -134,8 +133,6 @@ def ensure_table(conn: Any, table: str = TABLE) -> bool:
 
 
 def _same(stored: Any, new: Any, column: str) -> bool:
-    if column == "extra_json" and stored is not None and new is not None:
-        return json.loads(stored) == json.loads(new)
     if isinstance(new, Decimal) and stored is not None:
         return Decimal(stored) == new
     return stored == new
@@ -332,28 +329,43 @@ def summary(s: Settings, table: str = TABLE) -> str:
             cur.execute("SELECT table_rows FROM information_schema.tables WHERE table_schema = DATABASE() "
                         "AND table_name = %s", (table,))
             approx = cur.fetchone()[0] or 0
-            cur.execute(f"SELECT MIN(`date`), MAX(`date`), MAX(`loaded_at`) FROM `{table}`")
-            first, last, loaded = cur.fetchone()
-        return f"connected; `{table}` ~{approx:,} rows, dates {first} .. {last}, last load {loaded} UTC"
+            cur.execute(f"SELECT MIN(`date`), MAX(`date`) FROM `{table}`")  # both ends of an index
+            first, last = cur.fetchone()
+            cur.execute(f"SELECT `loaded_at` FROM `{table}` ORDER BY `id` DESC LIMIT 1")
+            newest = cur.fetchone()
+        loaded = newest[0] if newest else None
+        return f"connected; `{table}` ~{approx:,} rows, dates {first} .. {last}, last insert {loaded} UTC"
     finally:
         conn.close()
 
 
-def find_duplicates(s: Settings, date_from: dt.date, date_to: dt.date, table: str = TABLE) -> tuple[int, list[tuple]]:
+def find_duplicates(s: Settings, date_from: dt.date, date_to: dt.date, table: str = TABLE,
+                    progress: Callable[[str], None] = lambda _: None) -> tuple[int, list[tuple]]:
     """(rows checked, natural keys stored more than once) - reads only. The unique key makes the
-    list empty unless the same dimensions were hashed two different ways."""
+    list empty unless the same dimensions were hashed two different ways. Read one hour at a time,
+    so a large table stays within the server's statement time limit."""
     parts = ", ".join(f"COALESCE(`{c}`, '')" for c in KEY_COLUMNS)
-    group = f"SHA2(CONCAT_WS(CHAR(31), `date`, `hour`, {parts}), 256)"
+    group = f"SHA2(CONCAT_WS(CHAR(31), {parts}), 256)"
+    checked = 0
+    found: list[tuple] = []
     conn = connect(s, attempts=1)
     try:
         if not table_exists(conn, table):
             return 0, []
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM `{table}` WHERE `date` BETWEEN %s AND %s", (date_from, date_to))
-            checked = cur.fetchone()[0]
-            cur.execute(f"SELECT MIN(`date`), MIN(`hour`), MIN(`campaign_id`), COUNT(*), MIN(`id`), MAX(`id`) "
-                        f"FROM `{table}` WHERE `date` BETWEEN %s AND %s GROUP BY {group} HAVING COUNT(*) > 1 "
-                        f"LIMIT 50", (date_from, date_to))
-            return checked, list(cur.fetchall())
+            cur.execute("SET SESSION max_execution_time = 0")
+            day = date_from
+            while day <= date_to:
+                for hour in range(24):
+                    progress(f"{day} hour {hour:02d}")
+                    cur.execute(f"SELECT COUNT(*), MIN(`campaign_id`), MIN(`id`), MAX(`id`) FROM `{table}` "
+                                f"WHERE `date` = %s AND `hour` = %s GROUP BY {group}", (day, hour))
+                    for copies, campaign, first_id, last_id in cur.fetchall():
+                        checked += copies
+                        if copies > 1 and len(found) < 50:
+                            found.append((day, hour, campaign, copies, first_id, last_id))
+                    conn.commit()
+                day += dt.timedelta(days=1)
+        return checked, found
     finally:
         conn.close()

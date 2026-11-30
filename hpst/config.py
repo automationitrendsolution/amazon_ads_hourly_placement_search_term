@@ -105,6 +105,7 @@ class Settings:
     max_invalid_pct: float = 5
     date_order: str = "MDY"
     keep_download_days: int = 14
+    delete_loaded_files: bool = True
     log_max_mb: float = 20
     column_map: dict[str, str] = field(default_factory=dict)
     alert_webhook: str = field(repr=False, default="")
@@ -206,6 +207,8 @@ def from_env(*, need_ads: bool = False, need_db: bool = False) -> Settings:
         max_invalid_pct=_number("AMAZON_ADS_MAX_INVALID_PCT", 5, 0),
         date_order=date_order,
         keep_download_days=int(_number("AMAZON_ADS_KEEP_DOWNLOAD_DAYS", 14, 1)),
+        delete_loaded_files=env("AMAZON_ADS_DELETE_LOADED_FILES", default="true").lower()
+        not in ("0", "false", "no", "off"),
         log_max_mb=_number("AMAZON_ADS_LOG_MAX_MB", 20, 1),
         column_map=column_map,
         alert_webhook=env("CRON_ALERT_WEBHOOK"),

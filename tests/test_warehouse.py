@@ -177,6 +177,13 @@ def test_parallel_failure_stops_and_recovers(db_settings, write_csv, monkeypatch
     assert (result.inserted + result.unchanged, count(db_settings)) == (20, 20)
 
 
+def test_summary_and_duplicates_on_a_loaded_table(db_settings, write_csv):
+    load(write_csv(hours(3)), db_settings)
+    assert "dates 2026-11-29 .. 2026-11-29" in warehouse.summary(db_settings)
+    day = dt.date(2026, 11, 29)
+    assert warehouse.find_duplicates(db_settings, day, day) == (3, [])
+
+
 def test_incompatible_table_is_refused_not_altered(db_settings, write_csv):
     conn = warehouse.connect(db_settings)
     with conn.cursor() as cur:

@@ -102,7 +102,7 @@ def test_amazon_console_layout(page, site, settings):
             + row("11:30", "Last seven days") + "</tbody></table></body></html>")
     today, week = runs_for(page, site, settings, html)
     assert today.status == week.status == history.COMPLETED
-    assert today.created == dt.datetime(2026, 11, 30, 11, 37) and today.recipient == "ops@example.com"
+    assert today.created == dt.datetime(2026, 11, 30, 6, 7) and today.recipient == "ops@example.com"
     assert today.period_start == today.period_end == dt.date(2026, 11, 30)
     assert (week.period_start, week.period_end) == (dt.date(2026, 11, 23), dt.date(2026, 11, 30))
     assert not today.downloadable
@@ -130,7 +130,12 @@ def test_live_list_then_history_panel(page, site, settings):
     assert history.download(page, settings, runs[0]).read_bytes() == b"a\n1\n"
 
 
-@pytest.mark.parametrize("text", ["30 Nov 2026\n09:15 GMT+5:30", "Nov 30, 2026 9:15 AM PST", "11/30/2026, 9:15 AM", "30 Nov 2026 09:15",
-                                  "Nov 30, 2026 at 9:15 AM"])
-def test_created_formats(text):
+@pytest.mark.parametrize("text", ["30 Nov 2026\n11:30 GMT+5:30", "Nov 30, 2026\n1:00 AM EST",
+                                  "Nov 30, 2026 6:00 AM UTC", "Nov 29, 2026 10:00 PM PST"])
+def test_one_report_is_one_time_on_every_machine(text):
+    assert history.parse_when(text) == dt.datetime(2026, 11, 30, 6, 0)
+
+
+@pytest.mark.parametrize("text", ["11/30/2026, 9:15 AM", "30 Nov 2026 09:15", "Nov 30, 2026 at 9:15 AM"])
+def test_created_formats_without_a_zone(text):
     assert history.parse_when(text) == dt.datetime(2026, 11, 30, 9, 15)

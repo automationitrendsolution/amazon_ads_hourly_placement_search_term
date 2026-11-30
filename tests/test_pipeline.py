@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import time
 
 import pytest
 from conftest import history_html, record
@@ -13,7 +12,7 @@ from hpst import browser as browser_module
 from hpst import history, warehouse
 from hpst.console import trim_log
 from hpst.errors import AuthRequired, ReportError
-from hpst.pipeline import Options, Pipeline, cleanup
+from hpst.pipeline import Options, Pipeline, cleanup, last_sunday
 from hpst.runtime import RunLock, State, alert_outcome, retry
 
 PERIOD = "Nov 23, 2026 - Nov 29, 2026"
@@ -108,6 +107,56 @@ def test_stale_browser_locks_are_removed(tmp_path):
     assert browser_module.clear_stale_locks(tmp_path)
     assert not (tmp_path / "SingletonLock").exists()
     assert not browser_module.clear_stale_locks(tmp_path)
+
+
+def test_loaded_downloads_are_removed(page, report_site, db_settings, ui):
+    assert job(db_settings, ui).run(page) == "COMPLETED"
+    assert not list(db_settings.download_dir.iterdir())
+    # downloaded again, identical: nothing to write, and not left on disk either
+    (db_settings.data_dir / "state.json").write_text(
+        (db_settings.data_dir / "state.json").read_text().replace("|" + PERIOD, "|other"))
+    again = job(db_settings, ui)
+    assert again.run(page) == "NOTHING NEW" and again.stats.files
+    assert not list(db_settings.download_dir.iterdir())
+
+
+def test_files_are_kept_when_they_should_be(page, report_site, db_settings, ui, write_csv, monkeypatch):
+    outside = write_csv([record()], "mine.csv")
+    job(db_settings, ui).ingest(outside)
+    assert outside.exists()  # not a download of this job
+    job(db_settings, ui, dry_run=True).run(page)
+    assert len(list(db_settings.download_dir.iterdir())) == 1  # dry run
+    monkeypatch.setattr(warehouse, "upsert", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db gone")))
+    with pytest.raises(RuntimeError):
+        job(db_settings, ui).run(page)
+    assert list(db_settings.download_dir.iterdir())  # failed load
+    monkeypatch.undo()
+    bad = db_settings.download_dir / "20261130-0900_bad.csv"
+    bad.write_bytes(write_csv([record(**{"Search term": f"t{i}"}) for i in range(40)] + [record(Hour="25")],
+                              "b.csv").read_bytes())
+    job(db_settings, ui).ingest(bad)
+    assert bad.exists()  # rejected rows
+    db_settings.delete_loaded_files = False
+    kept = db_settings.download_dir / "20261130-0901_keep.csv"
+    kept.write_bytes(outside.read_bytes())
+    job(db_settings, ui, reprocess=True).ingest(kept)
+    assert kept.exists()
+
+
+def test_dry_run_skips_what_is_loaded(page, report_site, db_settings, ui):
+    assert job(db_settings, ui).run(page) == "COMPLETED"
+    preview = job(db_settings, ui, dry_run=True)
+    assert preview.run(page) == "NOTHING NEW" and preview.stats.files == []
+    assert job(db_settings, ui, dry_run=True, reprocess=True).run(page) == "DRY RUN"
+
+
+def test_mark_loaded_skips_the_download(page, report_site, settings, ui):
+    flow = job(settings, ui)
+    flow.sign_in(page)
+    assert flow.mark_loaded(flow.read_history(page)) == 1
+    later = job(settings, ui)
+    assert later.run(page) == "NOTHING NEW" and later.stats.files == []
+    assert not list(settings.download_dir.iterdir())
 
 
 def test_download_dry_run_saves_nothing(page, report_site, settings, ui):
@@ -245,13 +294,24 @@ def test_log_trim_and_redaction(tmp_path, ui, settings):
 def test_cleanup_removes_only_old_job_files(settings, ui):
     import os
 
-    old = settings.download_dir / "20260101-0000_report.csv"
+    old = settings.download_dir / "20261101-0000_report.csv"
     keep = settings.download_dir / "notes.csv"
-    fresh = settings.download_dir / "20261130-0000_report.csv"
-    for path in (old, keep, fresh):
+    fresh = settings.download_dir / "20261204-0000_report.csv"
+    saturday = settings.screenshot_dir / "20261205-230000_probe.html"
+    sunday = settings.screenshot_dir / "20261206-010000_probe.png"
+    stamps = {old: dt.datetime(2026, 11, 1), keep: dt.datetime(2026, 11, 1), fresh: dt.datetime(2026, 12, 4),
+              saturday: dt.datetime(2026, 12, 5, 23), sunday: dt.datetime(2026, 12, 6, 1)}
+    for path, when in stamps.items():
         path.write_text("x")
-    past = time.time() - 40 * 86400
-    for path in (old, keep):
-        os.utime(path, (past, past))
-    cleanup(settings, ui)
-    assert not old.exists() and keep.exists() and fresh.exists()
+        os.utime(path, (when.timestamp(), when.timestamp()))
+    cleanup(settings, ui, now=dt.datetime(2026, 12, 5, 23, 30))  # Saturday: this week's are kept
+    assert saturday.exists() and not old.exists()
+    cleanup(settings, ui, now=dt.datetime(2026, 12, 6, 2))  # Sunday
+    assert not saturday.exists()
+    assert sunday.exists() and keep.exists() and fresh.exists()
+
+
+@pytest.mark.parametrize("now,sunday", [((2026, 11, 30), (2026, 11, 29)), ((2026, 12, 6), (2026, 12, 6)),
+                                        ((2026, 12, 5), (2026, 11, 29))])
+def test_last_sunday(now, sunday):
+    assert last_sunday(dt.datetime(*now, 15, 0)) == dt.datetime(*sunday)

@@ -17,6 +17,8 @@ Running
     --ingest-file PATH    load a report file already on disk
     --from D [--to D]     backfill: load every completed run covering these dates
     --reprocess           load again even if already loaded
+    --mark-loaded         treat the completed reports listed now as already loaded (downloads
+                          nothing) - for a new machine when the database already has their rows
     --dry-run             preview only, nothing written to the database. Goes with:
                             a run or --from/--to   download and validate, show what would change
                             --ingest-file          validate the file, show what would change
@@ -53,11 +55,11 @@ from hpst import config
 from hpst.errors import ConfigError, JobError
 
 ACTIONS = ("check", "login", "check_session", "check_schema", "init_db", "print_sql", "print_cron", "check_report",
-           "download", "ingest_file", "status", "duplicates", "probe")
+           "download", "ingest_file", "mark_loaded", "status", "duplicates", "probe")
 DRY_RUN_ACTIONS = {"run", "ingest_file", "download", "init_db"}
-NEEDS_ADS = {"run", "login", "check_session", "check_report", "download", "probe"}
+NEEDS_ADS = {"run", "login", "check_session", "check_report", "download", "mark_loaded", "probe"}
 NEEDS_DB = {"run", "check_schema", "init_db", "ingest_file", "duplicates"}
-NEEDS_LOCK = {"run", "login", "check_session", "check_report", "download", "probe", "ingest_file", "init_db"}
+NEEDS_LOCK = {"run", "login", "check_session", "check_report", "download", "mark_loaded", "probe", "ingest_file", "init_db"}
 
 
 def _day(value: str) -> dt.date:
@@ -74,6 +76,14 @@ def _moment(value: str) -> dt.datetime:
         raise argparse.ArgumentTypeError(f"{value!r} is not a time like 2026-09-01T09:15") from None
 
 
+def cron_schedule(minutes: int) -> str:
+    """The five crontab fields for "every N minutes"; an hour or more runs on the hour."""
+    if minutes < 60:
+        return f"*/{minutes} * * * *"
+    hours = min(minutes // 60, 24)
+    return "0 * * * *" if hours == 1 else "0 0 * * *" if hours == 24 else f"0 */{hours} * * *"
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     group = ap.add_mutually_exclusive_group()
@@ -88,7 +98,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--from", dest="date_from", type=_day, metavar="YYYY-MM-DD")
     ap.add_argument("--to", dest="date_to", type=_day, metavar="YYYY-MM-DD")
     ap.add_argument("--as-of", type=_moment, metavar="TIME",
-                    help="with --ingest-file: when Amazon created the report (default: the date in a downloaded file's "
+                    help="with --ingest-file: UTC time Amazon created the report (default: the date in a downloaded file's "
                          "name, else the file's modified time)")
     ap.add_argument("--headed", action="store_true", help="show the browser window")
     args = ap.parse_args(argv)
@@ -128,8 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     trim_log(settings.log_file, settings.log_max_mb)
     ui = UI(settings.log_file, settings.secrets)
     if args.action == "print_cron":
-        step = min(settings.interval_minutes, 59)
-        ui.plain(f"*/{step} * * * * {HERE.as_posix()}/run_amazon_ads_hourly_placement.sh")
+        ui.plain(f"{cron_schedule(settings.interval_minutes)} {HERE.as_posix()}/run_amazon_ads_hourly_placement.sh")
         return 0
 
     settings.ensure_dirs()
@@ -213,7 +222,7 @@ def dispatch(args: argparse.Namespace, settings, ui, state) -> tuple[int, str]:
         end = args.date_to or dt.date.today()
         start = args.date_from or end - dt.timedelta(days=2)
         with ui.step(f"Checking {start} .. {end} for repeated natural keys"):
-            checked, found = warehouse.find_duplicates(settings, start, end)
+            checked, found = warehouse.find_duplicates(settings, start, end, progress=ui.update)
         if not found:
             ui.ok(f"No duplicates in {checked:,} rows")
             return 0, ""
@@ -245,6 +254,8 @@ def dispatch(args: argparse.Namespace, settings, ui, state) -> tuple[int, str]:
     from hpst import browser, history
 
     headless = False if args.headed else None
+    if not args.dry_run:
+        pl.cleanup(settings, ui)  # first, so it also happens when the run goes on to fail
     with browser.open_page(settings, headless=headless, warn=ui.warn) as page:
         if action in ("login", "check_session"):
             how = job.sign_in(page)
@@ -256,6 +267,11 @@ def dispatch(args: argparse.Namespace, settings, ui, state) -> tuple[int, str]:
             job.sign_in(page)
             job.read_history(page)
             return 0, ""
+        if action == "mark_loaded":
+            job.sign_in(page)
+            marked = job.mark_loaded(job.read_history(page))
+            ui.ok(f"{marked} report(s) will be skipped by later runs")
+            return 0, ""
         if action == "probe":
             job.sign_in(page)
             page.wait_for_timeout(5_000)
@@ -263,18 +279,15 @@ def dispatch(args: argparse.Namespace, settings, ui, state) -> tuple[int, str]:
             ui.plain(ui.clean(json.dumps(seen, indent=2, ensure_ascii=False)))
             ui.file(f"probe rows={len(seen['rows'])} screenshot={seen['screenshot']}")
             return 0, ""
-        result = finish(job, ui, settings, lambda: job.run(page, download_only=action == "download"))
-    if not args.dry_run:
-        pl.cleanup(settings, ui)
-    return result
+        return finish(job, ui, settings, lambda: job.run(page, download_only=action == "download"))
 
 
 def file_created(path: Path) -> dt.datetime:
-    """Downloads are saved as YYYYmmdd-HHMM_name, the time Amazon created the report."""
+    """Downloads are saved as YYYYmmdd-HHMM_name, the UTC time Amazon created the report."""
     try:
         return dt.datetime.strptime(path.name[:14], "%Y%m%d-%H%M_")
     except ValueError:
-        return dt.datetime.fromtimestamp(path.stat().st_mtime)
+        return dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).replace(tzinfo=None)
 
 
 def _ingest_status(job, path: Path, created: dt.datetime, dry_run: bool) -> str:

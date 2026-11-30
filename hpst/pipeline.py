@@ -154,9 +154,22 @@ class Pipeline:
             for run in completed:  # newest first
                 newest.setdefault(run.period_text.strip().lower(), run)
             chosen = list(newest.values())
-        if not (self.o.reprocess or self.o.dry_run):
+        if not self.o.reprocess:
             chosen = [r for r in chosen if not self._loaded(r)]
         return list(reversed(chosen))
+
+    def mark_loaded(self, runs: list[ReportRun]) -> int:
+        """Remember the listed completed runs as loaded, without downloading them - for a machine
+        whose database rows were written elsewhere."""
+        marked = 0
+        for run in runs:
+            if run.status == COMPLETED and run.fingerprint and not self._loaded(run):
+                self.state.data["reports"][run.fingerprint] = {
+                    "file": "marked as loaded", "loaded": dt.datetime.now().isoformat(timespec="seconds")}
+                self.ui.ok("Marked as loaded", f"created {run.created_text}, period {run.period_text or '-'}")
+                marked += 1
+        self.state.save()
+        return marked
 
     # -- load --------------------------------------------------------------
     def _database_note(self, message: str) -> None:
@@ -179,8 +192,10 @@ class Pipeline:
         report = Report(path, self.s, self.o.date_from, self.o.date_to)
         with self.ui.step(f"Validating {path.name}"):
             parsed = report.validate()
-        if parsed.sha256 in self.state.data["files"] and not (self.o.reprocess or self.o.backfill or self.o.dry_run):
+        if parsed.sha256 in self.state.data["files"] and not (self.o.reprocess or self.o.backfill):
             self.ui.info("This exact file is already loaded; nothing to write", path.name)
+            if not self.o.dry_run:
+                self._discard(path)
             return False
         st = self.stats
         st.source += parsed.source_records
@@ -191,7 +206,7 @@ class Pipeline:
         self.ui.ok(f"{parsed.valid:,} valid of {parsed.source_records:,} rows",
                    f"{parsed.first_date} .. {parsed.last_date}, {len(parsed.hours)} distinct hours")
         if parsed.unmapped:
-            self.ui.warn("Columns kept in extra_json (no table column): " + ", ".join(parsed.unmapped))
+            self.ui.warn("Report columns with no table column are not stored: " + ", ".join(parsed.unmapped))
         for problem in parsed.rejects:
             self.ui.file(f"rejected row: {problem}", "WARNING")
         if parsed.invalid:
@@ -200,7 +215,7 @@ class Pipeline:
             self.ui.table("Column mapping", ("Report header", "Table column"), list(parsed.mapping.items()))
         if created is None:
             self.ui.warn("The report's creation date is unknown; the current time is used to order revisions")
-            created = dt.datetime.now()
+            created = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
         started = time.monotonic()
         try:
             label = "Comparing with the database" if self.o.dry_run else f"Upserting into {warehouse.TABLE}"
@@ -223,7 +238,25 @@ class Pipeline:
             self.state.data["files"][parsed.sha256] = {"name": path.name,
                                                        "loaded": dt.datetime.now().isoformat(timespec="seconds")}
             self.state.save()
+        if not self.o.dry_run:
+            if parsed.invalid:
+                self.ui.warn(f"{path.name} is kept so the rejected rows can be checked")
+            else:
+                self._discard(path)
         return True
+
+    def _discard(self, path: Path) -> None:
+        """Free the disk once a file's rows are in the database. Only files this job downloaded
+        are removed - never one the user keeps somewhere else."""
+        if not self.s.delete_loaded_files or path.resolve().parent != self.s.download_dir.resolve():
+            return
+        try:
+            size = path.stat().st_size
+            path.unlink()
+        except OSError as exc:
+            self.ui.warn(f"Could not remove {path.name}", exc)
+            return
+        self.ui.ok("Removed the loaded file", f"{path.name}, {size / 1048576:,.1f} MB freed")
 
     # -- whole runs --------------------------------------------------------
     def run(self, page: Page, *, download_only: bool = False) -> str:
@@ -301,11 +334,21 @@ class Pipeline:
         return "COMPLETED" if wrote or download_only else "NOTHING NEW"
 
 
-def cleanup(settings: Settings, ui: UI) -> None:
-    """Remove old downloads and failure screenshots."""
-    cutoff = time.time() - settings.keep_download_days * 86400
+def last_sunday(now: dt.datetime) -> dt.datetime:
+    """00:00 of the most recent Sunday (today, on a Sunday)."""
+    day = now.date() - dt.timedelta(days=(now.weekday() + 1) % 7)
+    return dt.datetime.combine(day, dt.time.min)
+
+
+def cleanup(settings: Settings, ui: UI, now: dt.datetime | None = None) -> None:
+    """Screenshots and saved pages from before this week's Sunday are removed, so the folder is
+    emptied every Sunday (or by the first run after it). Downloads that were never loaded go after
+    keep_download_days."""
+    now = now or dt.datetime.now()
+    limits = ((settings.screenshot_dir, last_sunday(now).timestamp()),
+              (settings.download_dir, now.timestamp() - settings.keep_download_days * 86400))
     removed = 0
-    for folder in (settings.download_dir, settings.screenshot_dir):
+    for folder, cutoff in limits:
         for path in folder.glob("*") if folder.exists() else ():
             # Only files this job made (they start with a timestamp), in case the folder is shared.
             if path.is_file() and path.name[:8].isdigit() and path.stat().st_mtime < cutoff:
@@ -315,4 +358,4 @@ def cleanup(settings: Settings, ui: UI) -> None:
                 except OSError:
                     pass
     if removed:
-        ui.file(f"removed {removed} files older than {settings.keep_download_days} days")
+        ui.file(f"removed {removed} old screenshots and downloads")

@@ -40,9 +40,7 @@ figures reject the file.
 
 ## Column mapping
 
-**Confirmed against the live report on 30 Nov 2026** (31 headers). `Campaign budget amount`,
-`Campaign delivery status`, `Target type` and `Portfolio ID` have no column and are kept in `extra_json`; the
-report has no account ID or keyword column. All 2,192,851 rows of the seven-day file (23-29 Nov, 24 hours) were
+**Confirmed against the live report on 30 Nov 2026** (31 headers). The report has no account ID or keyword column. All 2,192,851 rows of the seven-day file (23-29 Nov, 24 hours) were
 valid with no repeated key. The table lists every accepted spelling; matching ignores case, spaces, punctuation
 and a currency suffix such as `(USD)`.
 
@@ -53,11 +51,14 @@ and a currency suffix such as `(USD)`.
 | `account_id` | VARCHAR(64) | Account ID, Advertiser account ID, Entity ID | | **new** |
 | `campaign_id` | BIGINT | Campaign ID | yes, key | yes |
 | `campaign_name` | VARCHAR(500) | Campaign name | | yes |
+| `campaign_budget_amount` | DECIMAL(18,4) | Campaign budget amount | | **new** |
+| `campaign_delivery_status` | VARCHAR(100) | Campaign delivery status | | **new** |
 | `campaign_country` | VARCHAR(100) | Campaign country, Country | yes, key | yes |
 | `advertised_product_id` | VARCHAR(100) | Advertised product ID, Advertised ASIN | yes, key | yes |
 | `advertised_product_marketplace` | VARCHAR(100) | Advertised product marketplace | yes, key | yes |
 | `placement_classification` | VARCHAR(255) | Placement classification, Placement | yes, key | yes |
 | `target_id` | VARCHAR(64) | Target ID, Targeting ID, Keyword ID | | **new** |
+| `target_type` | VARCHAR(100) | Target type | | **new** |
 | `target_bid` | DECIMAL(18,4) | Target bid | | yes |
 | `target_status` | VARCHAR(100) | Target status | | yes |
 | `targeting` | TEXT | Targeting, Targeting expression, Target value | yes, key | yes |
@@ -66,6 +67,7 @@ and a currency suffix such as `(USD)`.
 | `targeting_match_type` | VARCHAR(100) | Targeting match type, Match type | yes, key | yes |
 | `ad_group_id` | BIGINT | Ad group ID | yes, key | yes |
 | `ad_group_name` | VARCHAR(500) | Ad group name | | yes |
+| `portfolio_id` | BIGINT | Portfolio ID (`-1` kept as written) | | **new** |
 | `portfolio_name` | VARCHAR(500) | Portfolio name | | yes |
 | `search_term` | TEXT | Search term, Customer search term, Matched search term | yes, key | yes |
 | `impressions` | BIGINT | Impressions | yes | yes |
@@ -77,10 +79,11 @@ and a currency suffix such as `(USD)`.
 | `sales_multi_touch` | DECIMAL(18,4) | Sales (multi-touch) | | yes |
 | `units_sold` | BIGINT | Units sold, Units | | yes |
 | `units_sold_multi_touch` | DECIMAL(18,4) | Units sold (multi-touch) | | yes |
-| `extra_json` | JSON | any other report column | | **new** |
 | `report_id` | VARCHAR(36) | from the download link or report URL, when present | | yes |
 | `report_created_at` | DATETIME | "Date created" in report history | | **new** |
 | `loaded_at` | DATETIME | UTC time the row was inserted or changed | | yes |
 | `row_key` | CHAR(64) | computed | | yes |
+
+A report column with no table column is not stored; the run warns and names it.
 
 Blank, `-` and `N/A` metrics become NULL. An optional column missing from a report leaves stored values unchanged.

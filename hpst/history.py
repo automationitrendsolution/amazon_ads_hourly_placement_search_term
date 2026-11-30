@@ -123,12 +123,37 @@ _DATE_TOKEN = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|[A-Z][a-z]{2,
                          r"\d{1,2} [A-Z][a-z]{2,8} \d{4}")
 
 
+_ZONE_HOURS = {"UTC": 0, "GMT": 0, "BST": 1, "CET": 1, "CEST": 2, "IST": 5.5, "EST": -5, "EDT": -4, "CST": -6,
+               "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7, "JST": 9}
+_OFFSET = re.compile(r"\s*\(?(?:GMT|UTC)\s*([+-])(\d{1,2})(?::?(\d{2}))?\)?$")
+_ZONE = re.compile(r"\s+\(?(?!AM\)?$|PM\)?$)([A-Z]{2,5})\)?$")
+
+
+def _split_zone(value: str) -> tuple[str, dt.timedelta]:
+    """("30 Nov 2026 11:37 GMT+5:30") -> ("30 Nov 2026 11:37", 5:30). No known zone: offset 0."""
+    match = _OFFSET.search(value)
+    if match:
+        offset = dt.timedelta(hours=int(match[2]), minutes=int(match[3] or 0))
+        return value[: match.start()], -offset if match[1] == "-" else offset
+    match = _ZONE.search(value)
+    if match:
+        return value[: match.start()], dt.timedelta(hours=_ZONE_HOURS.get(match[1], 0))
+    return value, dt.timedelta()
+
+
 def parse_when(text: str, date_order: str = "MDY") -> dt.datetime | None:
-    """A "Date created" cell. A trailing time zone ("PST", "GMT+5:30") is ignored: values are
-    only compared with each other."""
+    """A "Date created" cell as UTC, so the same report compares equal whichever time zone the
+    machine's console shows it in ("11:30 GMT+5:30" is "1:00 AM EST")."""
+    local = parse_local(text, date_order)
+    if local is None:
+        return None
+    return local - _split_zone(" ".join(text.split()))[1]
+
+
+def parse_local(text: str, date_order: str = "MDY") -> dt.datetime | None:
+    """The date and time as written, ignoring any time zone."""
     value = " ".join(text.replace("\n", " ").replace(" at ", " ").split()).replace("Sept ", "Sep ")
-    value = re.sub(r"\s*\(?(?:GMT|UTC)\s*(?:[+-]\d{1,2}(?::?\d{2})?)?\)?$", "", value)
-    value = re.sub(r"\s+(?!AM$|PM$)[A-Z]{2,5}$", "", value)
+    value = _split_zone(value)[0]
     formats: tuple[str, ...] = _DATE_FORMATS
     if date_order == "DMY":
         formats = tuple(f.replace("%m/%d", "%d/%m") for f in formats)
@@ -161,7 +186,7 @@ def parse_period(text: str, date_order: str = "MDY",
             if count:
                 return created - dt.timedelta(days=count), created
     found = [parsed.date() for token in _DATE_TOKEN.findall(text)
-             if (parsed := parse_when(token.replace(".", ""), date_order))]
+             if (parsed := parse_local(token.replace(".", ""), date_order))]
     return (min(found), max(found)) if found else (None, None)
 
 
@@ -187,7 +212,8 @@ def to_run(row: dict, settings: Settings) -> ReportRun | None:
     if status == UNKNOWN and not created:
         return None
     when = parse_when(created, settings.date_order)
-    start, end = parse_period(period, settings.date_order, when.date() if when else None)
+    shown = parse_local(created, settings.date_order)  # "Today" means the day the console shows
+    start, end = parse_period(period, settings.date_order, shown.date() if shown else None)
     uuid = _UUID.search(row.get("href") or "") or _UUID.search(settings.report_url)
     return ReportRun(status=status, created_text=created, created=when,
                      period_text=period, period_start=start, period_end=end,
@@ -292,7 +318,7 @@ def reload_runs(page: Page, settings: Settings) -> list[ReportRun]:
 
 
 def _safe_name(run: ReportRun, suggested: str) -> str:
-    stamp = f"{run.created:%Y%m%d-%H%M}" if run.created else f"{dt.datetime.now():%Y%m%d-%H%M%S}"
+    stamp = f"{run.created:%Y%m%d-%H%M}" if run.created else f"{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}"
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(suggested).name).strip("._") or "report.csv"
     return f"{stamp}_{name[-150:]}"
 

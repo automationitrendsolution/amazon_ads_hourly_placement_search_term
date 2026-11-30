@@ -55,10 +55,22 @@ def test_missing_optional_column_is_not_supplied(write_csv, settings):
     assert "target_bid" not in parsed.present
 
 
-def test_unknown_column_is_kept(write_csv, settings):
+def test_unknown_column_is_reported_not_stored(write_csv, settings):
     parsed, report = load(write_csv([record(**{"New metric": "7"})], headers=HEADERS + ["New metric"]), settings)
-    assert parsed.unmapped == ["New metric"]
-    assert next(report.rows()).values["extra_json"] == '{"New metric": "7"}'
+    assert parsed.unmapped == ["New metric"] and "New metric" not in parsed.present
+    assert "7" not in next(report.rows()).values.values()
+
+
+def test_budget_delivery_target_type_and_portfolio_columns(write_csv, settings):
+    extra = {"Campaign budget amount": "3", "Campaign delivery status": "ENABLED", "Target type": "",
+             "Portfolio ID": "-1"}
+    rows = [record(**extra), record(Hour="14", **{**extra, "Portfolio ID": "197057634333604", "Target type": "rsf"})]
+    parsed, report = load(write_csv(rows, headers=HEADERS + list(extra)), settings)
+    first, second = [r.values for r in report.rows()]
+    assert not parsed.unmapped
+    assert first["campaign_budget_amount"] == Decimal("3.0000") and first["campaign_delivery_status"] == "ENABLED"
+    assert (first["target_type"], first["portfolio_id"]) == (None, -1)
+    assert (second["target_type"], second["portfolio_id"]) == ("rsf", 197057634333604)
 
 
 def test_column_override(write_csv, settings):

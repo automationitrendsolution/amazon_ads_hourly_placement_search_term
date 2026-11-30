@@ -74,6 +74,7 @@ The dry run prints the column mapping and the row counts and writes nothing. Whe
 | `--ingest-file PATH` | load a file already on disk (`--as-of` sets its creation time) | table |
 | `--from D [--to D]` | backfill: every completed run covering the dates, oldest first | table |
 | `--reprocess` | load again even if already loaded | table |
+| `--mark-loaded` | remember the listed completed reports as loaded, without downloading | state |
 | `--dry-run` | preview a run, backfill, `--ingest-file`, `--download` or `--init-db` | no |
 | `--check`, `--check-schema`, `--status`, `--duplicates`, `--probe` | diagnostics | no |
 | `--init-db`, `--print-sql`, `--print-cron` | table and schedule | table |
@@ -85,7 +86,8 @@ The dry run prints the column mapping and the row counts and writes nothing. Whe
 ./run_amazon_ads_hourly_placement.sh --init-db --dry-run         # would the table be created
 ```
 
-A dry run writes nothing to the database and does not mark a report as loaded. A full dry run still
+A dry run writes nothing to the database and does not mark a report as loaded. Like a real run, it
+skips reports already loaded (add `--reprocess` to preview them anyway). A full dry run still
 saves the downloaded file under `data/downloads/`.
 
 A backfill can only load runs that are still listed in Amazon's report history.
@@ -104,13 +106,19 @@ Exit status: 0 ok, 1 failed, 2 configuration error, 3 manual sign-in needed, 130
    otherwise left to the next run. *Failed* / *Cancelled*: logged and alerted; an earlier completed
    run that was never loaded is still loaded. The job never creates or schedules reports in Amazon.
 4. **Once only.** A history entry or an identical file that was already loaded is skipped
-   (`data/state.json`).
+   (`data/state.json`). That memory belongs to one machine: after moving to a new one whose
+   database rows are already there, run `--mark-loaded` once.
 5. **Validation.** Nothing is written if the file is corrupt, has no hour column, lacks a key
    column, holds two different figures for one key, or has more than 5% invalid rows. Fewer invalid
    rows are skipped and listed in the log with their line numbers (up to 200).
 6. **Load.** Batches of 2,000, one transaction each, over 6 database connections at once
    (`AMAZON_ADS_BATCH_SIZE`, `AMAZON_ADS_DB_WORKERS`). A failed batch rolls back and no further batch
    starts; committed batches stay, and the next run completes the load without duplicating them.
+7. **Clean up.** A downloaded file is deleted as soon as it is loaded (or found already loaded).
+   It is kept when the load fails, when rows were rejected, after `--download` and after a dry run;
+   those are removed after `AMAZON_ADS_KEEP_DOWNLOAD_DAYS`. Screenshots and saved pages in
+   `data/screenshots/` are removed every Sunday (by the first run on or after it). `AMAZON_ADS_DELETE_LOADED_FILES=false`
+   keeps loaded files. A file given from outside the download folder is never removed.
 
 ## Errors
 
@@ -140,6 +148,7 @@ daily or summary time units, and Amazon Marketing Stream is hourly but carries n
 Re-check Amazon's current API documentation before relying on either point.
 
 `date` and `hour` are stored as the report writes them (marketplace time); no zone conversion.
+`report_created_at` is UTC. Rows loaded on 30 Nov 2026 before this was introduced hold India time.
 
 ## Reading the table
 
@@ -225,4 +234,5 @@ are skipped.
 | `hpst/warehouse.py` | upsert |
 | `hpst/pipeline.py` | the run, in order |
 | `hpst/console.py`, `runtime.py`, `config.py` | terminal UI and log, lock and alerts, settings |
+| `migrations/001_extra_json_to_columns.py` | one-off table change of 30 Nov 2026 (new installs do not need it) |
 | [`docs/schema_and_mapping.md`](docs/schema_and_mapping.md) | existing-table inspection and column mapping |
