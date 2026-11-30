@@ -1,0 +1,19 @@
+# Credentials, and any copy of them; only the template is tracked.
+.env
+.env.*
+!.env.example
+
+# Runtime artefacts: the signed-in browser profile (session cookies), downloaded reports,
+# screenshots, state and the log.
+data/
+logs/
+.venv/
+*.lock
+# ...but uv's lockfile pins the dependencies and belongs in git.
+!uv.lock
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

@@ -1,0 +1,6 @@
+# The same packages as pyproject.toml, for hosts without uv. Change both together.
+playwright>=1.49
+PyMySQL>=1.1.0
+rich>=13.7
+openpyxl>=3.1
+cryptography>=42
