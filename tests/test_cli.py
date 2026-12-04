@@ -67,7 +67,7 @@ def test_missing_settings_are_named(monkeypatch):
     for name in [n for names in config.DB_KEYS.values() for n in names] + ["AMAZON_ADS_REPORT_URL",
                                                                           "AMAZON_ADS_EMAIL"]:
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(config.ConfigError, match="AMAZON_ADS_REPORT_URL.*SOURCE_DB_HOST"):
+    with pytest.raises(config.ConfigError, match="AMAZON_ADS_REPORT_URL.*DB_HOST"):
         config.from_env(need_ads=True, need_db=True)
 
 

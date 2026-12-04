@@ -1,7 +1,7 @@
 # amazon_ads_hourly_placement
 
 The Amazon Ads report **`hourly_placment_search_term_Automation`** (spelled that way in Amazon), downloaded from Report history
-and upserted into **`search_term_placement_data_hourly`** (database `itrend`).
+and upserted into **`search_term_placement_data_hourly`** (database `gen_ai`).
 
 | | |
 | --- | --- |
@@ -194,7 +194,7 @@ crontab -e
 - If a CAPTCHA appears, `--login --headed` needs a display (X forwarding, VNC or `xvfb-run`).
 - Run it on one host only.
 - **Database user.** Prefer one limited to this table:
-  `GRANT SELECT, INSERT, UPDATE, CREATE, INDEX ON itrend.search_term_placement_data_hourly TO ...`
+  `GRANT SELECT, INSERT, UPDATE, CREATE, INDEX ON gen_ai.search_term_placement_data_hourly TO ...`
 
 ## Troubleshooting
 

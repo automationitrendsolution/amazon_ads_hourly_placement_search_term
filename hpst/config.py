@@ -16,13 +16,14 @@ HERE = Path(__file__).resolve().parent.parent
 DEFAULT_REPORT_NAME = "hourly_placment_search_term_Automation"  # spelled as the report is saved in Amazon
 ADS_HOST = re.compile(r"^advertising\.amazon\.[a-z.]{2,8}$")
 
-# Each database setting under its documented name first, then the name the PPC backend uses.
+# The gen_ai database the job writes to. (SOURCE_DB_* is the old itrend database: only the
+# one-off migrations/002 script reads it; the job itself never touches it.)
 DB_KEYS = {
-    "host": ("SOURCE_DB_HOST", "ITREND_DB_HOST"),
-    "port": ("SOURCE_DB_PORT", "ITREND_DB_PORT"),
-    "name": ("SOURCE_DB_NAME", "ITREND_DB_NAME"),
-    "user": ("SOURCE_DB_USER", "ITREND_DB_USER"),
-    "password": ("SOURCE_DB_PASSWORD", "ITREND_DB_PASSWORD"),
+    "host": ("DB_HOST",),
+    "port": ("DB_PORT",),
+    "name": ("DB_NAME",),
+    "user": ("DB_USER",),
+    "password": ("DB_PASSWORD",),
 }
 
 

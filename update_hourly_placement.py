@@ -316,9 +316,9 @@ def check(settings, ui) -> int:
     missing = [name for name, value in (("AMAZON_ADS_REPORT_URL", settings.report_url),
                                         ("AMAZON_ADS_EMAIL", settings.email),
                                         ("AMAZON_ADS_PASSWORD", settings.password),
-                                        ("SOURCE_DB_HOST", settings.db_host),
-                                        ("SOURCE_DB_USER", settings.db_user),
-                                        ("SOURCE_DB_PASSWORD", settings.db_password)) if not value]
+                                        ("DB_HOST", settings.db_host),
+                                        ("DB_USER", settings.db_user),
+                                        ("DB_PASSWORD", settings.db_password)) if not value]
     if missing:
         ok = False
         ui.error("Missing in .env", ", ".join(missing))
